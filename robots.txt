@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://5vivid12-wq.github.io/sitemap.xml
