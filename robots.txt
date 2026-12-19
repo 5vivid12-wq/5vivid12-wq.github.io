@@ -11,3 +11,4 @@ Sitemap: https://raw.githubusercontent.com/5vivid12-wq/5vivid12-wq.github.io/mai
 Sitemap: https://raw.githubusercontent.com/5vivid12-wq/5vivid12-wq.github.io/main/sitemap-6.xml
 Sitemap: https://raw.githubusercontent.com/5vivid12-wq/5vivid12-wq.github.io/main/sitemap-7.xml
 Sitemap: https://raw.githubusercontent.com/5vivid12-wq/5vivid12-wq.github.io/main/sitemap-browse.xml
+Sitemap: https://5vivid12-wq.github.io/sitemap-m.xml
