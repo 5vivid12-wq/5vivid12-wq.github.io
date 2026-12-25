@@ -1,0 +1,248 @@
+name: sync1226a
+# 1번 비비드 24d6b0275(관리자 저장 7건·확정 4건·508975 대표사진) → 우리 사이트 동기화 + 누락 허브 3곳 신설
+on:
+  push:
+    paths:
+      - '.github/workflows/sync1226a.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync1226a
+  cancel-in-progress: false
+
+env:
+  SITE: sable
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 6
+
+      - name: 준비 — 기준 HEAD 확인 + 페이로드 내려받기
+        run: |
+          set -euo pipefail
+          ok=no
+          for c in HEAD^ HEAD^^ HEAD^^^ HEAD^^^^; do
+            if [ "$(git rev-parse $c 2>/dev/null || true)" = "0e4ba5759c5b193e0d428720c99474884f242305" ]; then ok=yes; break; fi
+          done
+          if [ "$ok" != yes ]; then echo "base HEAD mismatch"; git log --oneline -5; exit 1; fi
+          echo "base=0e4ba5759c5b193e0d428720c99474884f242305 ok"
+          git config --global user.name "vivid-bot"
+          git config --global user.email "vivid-bot@users.noreply.github.com"
+          git remote add v1 https://github.com/6vividmk-ui/6vividmk-ui.github.io.git
+          git fetch --no-tags --depth 1 v1 refs/heads/sync1226ap:refs/remotes/v1/pay
+          mkdir -p /tmp/pay
+          git show refs/remotes/v1/pay:payload-sable.tar.gz > /tmp/pay/payload.tar.gz
+          test "$(sha256sum /tmp/pay/payload.tar.gz | cut -d' ' -f1)" = "60e7d00fc9e95c9e4ded957aca4cd830b4af51fbb70ef1217d631d6f53e42c89"
+          tar -xzf /tmp/pay/payload.tar.gz -C /tmp/pay
+          python3 - <<'PY'
+          import json, os, hashlib
+          man = json.load(open('/tmp/pay/_manifest.json', encoding='utf-8'))
+          assert man['site'] == 'sable', man['site']
+          assert man['n_files'] == 48 and len(man['files']) == 48, man['n_files']
+          assert man['n_remove'] == 0 and man['remove'] == [], man['remove']
+          assert hashlib.sha256('\n'.join(man['files']).encode()).hexdigest() == '2b6f25abc1d1b7111ab699cdf2adfe2a517db1fc2ab74940e69baba876704459'
+          for rel in man['files']:
+              assert os.path.isfile('/tmp/pay/' + rel), rel
+          print('payload ok', len(man['files']))
+          PY
+
+      - name: 페이로드 반영 + 가드
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, shutil
+          man = json.load(open('/tmp/pay/_manifest.json', encoding='utf-8'))
+          for rel in man['files']:
+              src = '/tmp/pay/' + rel
+              dst = rel
+              os.makedirs(os.path.dirname(dst) or '.', exist_ok=True)
+              shutil.copyfile(src, dst)
+          print('copied', len(man['files']))
+          PY
+          python3 - <<'PY'
+          import subprocess, collections, json, os, hashlib, re
+          man = json.load(open('/tmp/pay/_manifest.json', encoding='utf-8'))
+          out = subprocess.run(['git', 'status', '--porcelain', '-uall'], capture_output=True, text=True).stdout
+          chg = set(); dele = set()
+          for ln in out.splitlines():
+              if not ln.strip(): continue
+              st = ln[:2]; p = ln[3:].split(' -> ')[-1].strip('"')
+              if 'D' in st: dele.add(p)
+              else: chg.add(p)
+          assert chg == set(man['files']), ('changed paths differ', len(chg), len(man['files']), sorted(chg ^ set(man['files']))[:10])
+          assert dele == set(), ('unexpected delete', sorted(dele)[:10])
+          print('변경 경로', len(chg), '삭제 경로', len(dele))
+          def sha(p): return hashlib.sha256(open(p,'rb').read()).hexdigest()
+          exp = {'data/meta.json': 'a0ee6ffc34e5b7dd7a3ee9968f4f1e5fa324359288acf1d84f574f779c4b5838', 'data/ambiguous.json': '9854976ef1b61647690b0d69fa0c6ee5c6635774d8427b785945f7d6bad14835', 'data/edited.json': 'e92b9b40bb101ca3c09f182800c06b9ab006125813ec25c10ff5aa3d7e0328c0', 'data/s-bag.json': 'f1de84d35ca56d78e39ada0b36e362d65625541399092d0c7b64d30ad5c4546a', 'data/s-clothes.json': '9a9f3dfcb989e0039be8e22b39eccc2e9671bcfe340939cae0939cd0caad5d45', 'data/c/c-prada-0.json': '79a414bc2413d5a878f9ac719fe96c1ee14dbb1f0a5c9480907375afa58131ff', 'data/c/lv-0.json': 'd571094a43a8cf5740e77144a965d58db68333d36400b0cad89cd2020acf9891', 'data/l/c/c-prada-0.json': '0d8c4370983e9fa92db9242323a0d99c8c67dc2224cef244c526e85f1e0e8495', 'data/l/c/lv-0.json': 'c9774aac11606de06f01b0b88f104b40af3a8bb0e09d2110574d405ef147299d', 'data/l/n/clothes-0.json': 'a124460a9129a8df7c20f71289d4f6c4a617edc0cade0a8e46d2cf51ce9dff5d', 'data/l/n/bag-0.json': '10a1e14664d4da7b6c84831580e3146e93170cd7012448598e07ad5dc44d9c08', 'data/l/n/all-0.json': '495aebeefbba39c761b79631c65633f775dc41aa3300bf192893601aba85b4d4', 'data/l/n/all-1.json': '5491ac2b3ff2642ca11d89056862dd0de63bf073fdfc6112f79f816ed590e50b', 'data/l/s/clothes-top-0.json': 'c21c3130332518ef483a64c24687cd0e104c9e8580dbc2f4c9cb3a5b2faf533b', 'data/l/s/bag-shoulder-0.json': 'cfa6f02ec1ebc27268c4260e41bc444aded97bb32f7cf6bf5026c4b7fbb4a5f7', 'data/m/c-prada-0-0.json': 'b1300fd2a6ad6b657d0473524646136bc6b885ffe246df1733152e7299709898', 'data/m/lv-0-0.json': 'd182547eda2bf331f9b811291ce1cad491137b8cb3461e3295c32a8025ac75d4', 'data/n/all-0.json': '735e2f204efd95eaceedef951fdff82ccff80c3595f69a644bc464d5d5d7338c', 'data/n/clothes-0.json': '39293c90948047fc03fa67b9a0939949c8c0547e895c933e8ae8e2ed5de2faac', 'data/t/c-prada-0.json': '82534050601ee0888bd7e8d698e3bd2e4ff01e789e5c8a36da6e4d5c3ee78774', 'edited.json': 'e92b9b40bb101ca3c09f182800c06b9ab006125813ec25c10ff5aa3d7e0328c0', 'p/1083_237/index.html': '2b27f464c597534208fcc1702681eb3c4999fef0232e801b6c83e6690c08cf3e', 'p/1081_140/index.html': 'fc7bae71669bf3f7c092c1533ff146ec873a57afb6f8f3afd3149bc46533dc9e', 'p/1083_188/index.html': 'b783c60ee59f227bbeb7516ba3a08b7ac518b557e17e1351d847eb911ef8e9a1', 'p/1079_1/index.html': '6afb9e586078e66a50610c30d221d065ccf3acd968aa95452c983348c016224d', 'browse/b/h-moncler/index.html': '882d3392e8549c0369e52b55aec5b9f6341e7255f4449eeac09574c39dca9fbb', 'browse/b/c-burberry/index.html': 'd3743909b989493a0505b30e7503356296cb326508677525cfec5510c6c95e3f', 'browse/b/c-the-row/index.html': '154bde6c51b018f42fab161c6647aa3a341f81b19bcf8bd773dd705ac674439e', 'sitemap-browse.xml': '4afb6a87620eb902a668238bcdbbb8d765b8a15ac1d1250ebf7d644ff14e8681'}
+          for k,v in exp.items():
+              assert sha(k) == v, ('sha', k, sha(k)[:16], v[:16])
+          def gitsha(p):
+              b = open(p,'rb').read()
+              return hashlib.sha1(b'blob %d\0' % len(b) + b).hexdigest()
+          unch = {'index.html': '9bf60858ece7686c62a224e1c52bfc33ac8ecab2', 'contact.js': '32069deddf90c23e4c1e2a6cd0a83afc8c8f3ba0', 'sitemap.xml': 'b1cd7084a2add90ed08f63b5bb787fcdccc4b8db', 'sitemap-1.xml': '8326944f09a29035de21b428d0119da15a52fc30', 'sitemap-2.xml': '96b5922f4b4d64ec2e86468701a0e592b0d440f7', 'sitemap-3.xml': '8949eed6e473a89d01fd4f54f27f5ad079a2e922', 'sitemap-4.xml': 'b16a10ad000242cc12132d2b13f3f71bbdf96354', 'sitemap-5.xml': '054994f01e5b2e8b2f33ddc2548fdf02e35efa6e', 'sitemap-6.xml': 'ad98b28e1dbd8490ef35a30e1386d4b133e2590c', 'sitemap-7.xml': '6465e0a5d9e9340dde7c9e5722af493e43f6accf', 'sitemap-m.xml': 'f2e6af7460caa6bfd46427b1ea7de5cdb884ba90', 'manifest.json': '41693a45617f9785463ddc270870e5b241b00e79', 'robots.txt': '5d12b9c5e1637467fd4a9ac1a123d7472dfe57c9', 'moved.json': '71429e77fb9eddc18fd6e1319e796ca73a41f864', 'deleted.json': '9efc9ffb21317105e6fe68295a8e8c484dcc86b6', 'browse/index.html': '4e76b997d6afef83384fd6f2e3e73b47ee8f2186', 'browse/b/index.html': 'dc9814ded9d62d0f400545e0093c63306c31ffa6', 'browse/b/moncler/clothing/index.html': '6a71151b1386a08c6952181cd49d9ea6eb254864', 'browse/b/chanel/dress/index.html': '1716cd7c161d92b1ccd57cdd520476e3790baa3f', 'browse/b/burberry/clothing/index.html': 'c0520cefdb58f7932848316799a8606a265dc4e8', 'browse/m/chanel-22/index.html': '83711d7f4c83167e6d1ebf162f08114384fc0efd', 'data/deleted-ids.json': '15bf15814961a8f6e86c8f5c1cdf4a9b6dce9898', 'data/deleted.json': '9efc9ffb21317105e6fe68295a8e8c484dcc86b6', 'data/s-wallet.json': '83d7c2b695ce0e9eabb3b68142f96837df93e217', 'data/s-watch.json': '3245f77a0cdcd619e384e2ce0453db02d0094ba9', 'data/s-belt.json': 'b6835dba027035d5066a45c2796bf7ec80e7c91e', 'data/s-shoes.json': 'ccdfdcf8106b22c706778cfa4f6b404fa6f71758', 'data/s-hat.json': '860025ffc7b77f888061778ec1cb8fffc12a98a3', 'data/s-jewelry.json': '44d4aca2ce93e321acf92a018b86a3fb7de67355', 'p/1083_58/index.html': 'c72269ef506a8dba35d46ff40bb6e16722c01445', 'p/21_170/index.html': '0cdfe5ddaa60fe93df3d8af53b26382256b1ccd5'}
+          for k,v in unch.items():
+              assert os.path.isfile(k), ('unchanged missing', k)
+              assert gitsha(k) == v, ('unchanged changed', k, gitsha(k)[:16], v[:16])
+          # data — 1번 24d6b0275 meta
+          m = json.load(open('data/meta.json', encoding='utf-8'))
+          assert m['total'] == 35070, m['total']
+          assert m['updated'] == '2026-12-25T14:22:41.749Z', m['updated']
+          assert m['latest'] == 1798198938, m['latest']
+          assert m['light']['v'] == 2 and m['light']['bucket'] == 64, m['light']
+          assert m['light']['tag'] == '2026-12-25T14:22:41.749Z', m['light']['tag']
+          assert 'stale' not in m['light'], m['light']
+          assert m['feed'] == {'all': 119, 'chunk': 300}, m['feed']
+          assert m['fewphoto']['count'] == 4 and m['sizediff']['count'] == 0
+          g = {x['key']: x['count'] for x in m['groups']}
+          assert g == {'bag': 14884, 'clothes': 5449, 'shoes': 9393, 'wallet': 2253, 'watch': 445,
+                       'jewelry': 1127, 'hat': 1462, 'belt': 57}, g
+          bc = {x['slug']: x['count'] for x in m['categories']}
+          assert len(m['categories']) == 138, len(m['categories'])
+          assert bc.get('h-moncler') == 100 and bc.get('c-burberry') == 15 and bc.get('c-the-row') == 10, bc.get('h-moncler')
+          sb = json.load(open('data/s-bag.json', encoding='utf-8'))
+          c = collections.Counter(r[10] if len(r) > 10 else '' for r in sb)
+          assert len(sb) == 14884
+          assert c == {'숄더·크로스·토트': 14374, '클러치': 272, '백팩': 221, '': 17}, c
+          assert len(json.load(open('data/s-hat.json', encoding='utf-8'))) == 1462
+          assert len(json.load(open('data/s-clothes.json', encoding='utf-8'))) == 5449
+          assert len(json.load(open('data/s-shoes.json', encoding='utf-8'))) == 9393
+          assert len(json.load(open('data/s-jewelry.json', encoding='utf-8'))) == 1127
+          # edited.json — 관리자 저장 7건 추가
+          ed = json.load(open('edited.json', encoding='utf-8'))
+          assert ed['updated'] == '2026-12-25T13:37:01.095Z' and len(ed['items']) == 5348, (ed['updated'], len(ed['items']))
+          assert json.load(open('data/edited.json', encoding='utf-8')) == ed
+          for k in ['509003', '509275', '509276', '509280', '509290', '509291', '509302']:
+              assert k in ed['items'], ('edited item missing', k)
+          # index.html — 고유 테마 확인(sha 가드는 unch)
+          idx = open('index.html', encoding='utf-8').read()
+          for k in ['5vivid12-wq.github.io', 'index, follow', 'contact.js', 'SABLE ROOM', '사블 룸']:
+              assert k in idx, ('theme?', k)
+          assert '6vividmk-ui' not in idx, 'forbidden?'
+          # /p/ — 변경 21쪽(직접 3 + 관련상품 이웃 18)
+          def rd(p):
+              return open(p, encoding='utf-8').read()
+          s237 = rd('p/1083_237/index.html')
+          assert 'i1797913849432_8956_0_1.jpg' in s237 and 'i1797913850125_5666_0_0.jpg' not in s237, '1083_237 cover'
+          ody = ['1079_1', '1079_2', '1079_3', '1081_140', '1081_141', '1081_142', '1081_143', '1081_146',
+                 '1081_147', '1081_148', '1083_188', '1083_189', '1083_190', '1083_191']
+          cov = ['1083_17', '1083_18', '1083_19', '1083_20', '1083_21', '1083_236', '1083_237']
+          for pid in ody:
+              assert '루이비통 오디세이' in rd('p/%s/index.html' % pid), ('odyssey', pid)
+          for pid in cov:
+              assert 'i1797913849432_8956_0_1.jpg' in rd('p/%s/index.html' % pid), ('cover', pid)
+          assert 'i1797913850125_5666_0_0.jpg' not in s237, 'old cover'
+          for pid in ['1083_237', '1081_140', '1083_188', '1079_1', '1083_17', '1083_58', '1082_1']:
+              s = rd('p/%s/index.html' % pid)
+              assert 'content="index, follow"' in s and 'noindex' not in s, ('robots', pid)
+              assert '<link rel="canonical" href="https://5vivid12-wq.github.io/p/%s/">' % pid in s, ('canonical', pid)
+              assert '6vividmk-ui' not in s, ('domain?', pid)
+              assert 'SABLE ROOM' in s or '사블 룸' in s, ('sitename?', pid)
+              for k in ['미러급', '하이엔드 레플리카', '해외최상급', '최상위']:
+                  assert k in s, ('kw4', pid, k)
+          dirs = len([d for d in os.listdir('p') if os.path.isdir(os.path.join('p', d))])
+          assert dirs == 35070, dirs
+          # 누락 허브 3곳
+          hubs = {'h-moncler': ('몽클레어 모자·머플러·장갑', 100, 'MONCLER', '모자·머플러·장갑', 'hat'),
+                  'c-burberry': ('버버리 의류', 15, 'BURBERRY', '의류', 'clothes'),
+                  'c-the-row': ('더 로우 의류', 10, 'THE ROW', '의류', 'clothes')}
+          for slug, (kw, cnt, be, item, grp) in hubs.items():
+              hp = 'browse/b/%s/index.html' % slug
+              h = rd(hp)
+              assert '<title>%s 리스트 - 레플리카 전문 사이트 | 미러급 명품 레플리카 쇼핑몰 | 사블 룸</title>' % kw in h, ('hub title', slug)
+              assert '<h1 style="position:absolute;font-size:0;text-indent:-9999em;line-height:0;overflow:hidden">레플리카 전문 사이트 | 미러급 명품 레플리카 쇼핑몰 | 사블 룸</h1>' in h, ('hub h1', slug)
+              assert '<link rel="canonical" href="https://5vivid12-wq.github.io/browse/b/%s/">' % slug in h, ('hub canonical', slug)
+              assert '<meta property="og:url" content="https://5vivid12-wq.github.io/browse/b/%s/">' % slug in h, ('hub og:url', slug)
+              assert 'content="index, follow"' in h and 'noindex' not in h, ('hub robots', slug)
+              assert h.count('<li><a href="/p/') == cnt, ('hub cards', slug, h.count('<li><a href="/p/'))
+              assert '/browse/b/%s/" style="border-bottom:1px solid currentColor">%s</a> · <span>%s</span>' % (slug.split('-', 1)[1] if slug.startswith('c-') else slug.split('-', 1)[1], be, item) in h, ('hub crumb', slug)
+              assert '/browse/g/%s/' % grp in h, ('hub group', slug)
+              for k in ['미러급', '하이엔드 레플리카', '해외최상급', '최상위']:
+                  assert k in h, ('hub kw4', slug, k)
+              assert '6vividmk-ui' not in h, ('hub domain', slug)
+              assert 'SABLE ROOM' in h and '사블 룸' in h, ('hub sitename', slug)
+              assert '<link rel="next"' not in h and 'class="pg"' not in h, ('hub pager', slug)
+          h100 = rd('browse/b/h-moncler/index.html')
+          assert '다른 브랜드의' not in h100, 'h-moncler cross nav'
+          assert '/browse/b/moncler/clothing/' not in h100, 'h-moncler old link'
+          # 사이트맵 — 1..7 불변(unch), browse 951 → 954
+          sm = ''.join(open('sitemap-%d.xml' % i, encoding='utf-8').read() for i in range(1, 8))
+          assert sm.count('/p/') == 35070, sm.count('/p/')
+          assert sm.count('<loc>') == 35070 + 2, sm.count('<loc>')
+          s7 = open('sitemap-7.xml', encoding='utf-8').read()
+          assert s7.count('<loc>') == 5070, s7.count('<loc>')
+          sbx = open('sitemap-browse.xml', encoding='utf-8').read()
+          assert sbx.count('<loc>') == 954, sbx.count('<loc>')
+          for slug in ['h-moncler', 'c-burberry', 'c-the-row']:
+              assert '<url><loc>https://5vivid12-wq.github.io/browse/b/%s/</loc><lastmod>2026-12-26</lastmod><changefreq>daily</changefreq><priority>0.8</priority></url>' % slug in sbx, slug
+          assert '/browse/b/chanel/dress/' in sbx and '/browse/b/moncler/clothing/' in sbx
+          assert open('sitemap-m.xml', encoding='utf-8').read().count('<loc>') == 121
+          print('가드 통과', len(chg))
+          PY
+
+      - name: 커밋·푸시
+        run: |
+          set -euo pipefail
+          if [ -n "$(git status --porcelain)" ]; then
+            git add -A
+            git commit -q -m "12/26 1번 24d6b0275 동기화 (관리자 저장 7건·확정 4건·508975 대표사진 교체 · data 22 + edited.json + /p/ 21 · 누락 허브 3곳(/browse/b/h-moncler·c-burberry·c-the-row) 신설 + sitemap-browse 954 · 총 35,070건 · index 불변)" --no-verify
+            for i in 1 2 3; do
+              if git push origin HEAD:main; then break; fi
+              echo "push 재시도 $i"; sleep 5
+              git pull --rebase origin main || true
+            done
+          else
+            echo "바꿀 것 없음 — 이미 반영됨"
+          fi
+          echo "HEAD $(git rev-parse HEAD)"
+
+      - name: 임시 워크플로 삭제
+        run: |
+          set -euo pipefail
+          if [ -f .github/workflows/sync1226a.yml ]; then
+            git rm -q .github/workflows/sync1226a.yml
+            git commit -q -m "임시 동기화 워크플로 제거 [skip ci]" --no-verify
+            for i in 1 2 3; do
+              if git push origin HEAD:main; then break; fi
+              sleep 5
+              git pull --rebase origin main || true
+            done
+          fi
+          echo "FINAL $(git rev-parse HEAD)"
+
+      - name: 라이브 반영 확인 (meta·스텁·허브·사이트맵·워크플로 404, 최대 54회)
+        run: |
+          set -euo pipefail
+          url="https://5vivid12-wq.github.io"
+          ok=no
+          for i in $(seq 1 54); do
+            code=$(curl -sS -m 20 -o /tmp/live_meta.json -w '%{http_code}' -H 'Cache-Control: no-cache' "$url/data/meta.json?notrack=1&v=ci$(date +%s)$i" || true)
+            mu=$(python3 -c "import json;print(json.load(open('/tmp/live_meta.json')).get('updated'))" 2>/dev/null || echo x)
+            mt=$(python3 -c "import json;print(json.load(open('/tmp/live_meta.json')).get('total'))" 2>/dev/null || echo x)
+            ic=$(curl -sS -m 20 -o /tmp/live_idx.html -w '%{http_code}' -H 'Cache-Control: no-cache' "$url/?notrack=1&v=ci$(date +%s)$i" || true)
+            sc=$(curl -sS -m 20 -o /tmp/live_stub.html -w '%{http_code}' -H 'Cache-Control: no-cache' "$url/p/1083_237/?notrack=1&v=ci$(date +%s)$i" || true)
+            sc2=$(curl -sS -m 20 -o /tmp/live_stub2.html -w '%{http_code}' -H 'Cache-Control: no-cache' "$url/p/1081_140/?notrack=1&v=ci$(date +%s)$i" || true)
+            h1=$(curl -sS -m 20 -o /tmp/live_h1.html -w '%{http_code}' -H 'Cache-Control: no-cache' "$url/browse/b/h-moncler/?notrack=1&v=ci$(date +%s)$i" || true)
+            h2=$(curl -sS -m 20 -o /tmp/live_h2.html -w '%{http_code}' -H 'Cache-Control: no-cache' "$url/browse/b/c-burberry/?notrack=1&v=ci$(date +%s)$i" || true)
+            h3=$(curl -sS -m 20 -o /tmp/live_h3.html -w '%{http_code}' -H 'Cache-Control: no-cache' "$url/browse/b/c-the-row/?notrack=1&v=ci$(date +%s)$i" || true)
+            sbx=$(curl -sS -m 20 -o /tmp/live_sbx.xml -w '%{http_code}' -H 'Cache-Control: no-cache' "$url/sitemap-browse.xml?notrack=1&v=ci$(date +%s)$i" || true)
+            wf=$(curl -sS -m 20 -o /dev/null -w '%{http_code}' -H 'Cache-Control: no-cache' "$url/.github/workflows/sync1226a.yml?v=ci$(date +%s)$i" || true)
+            echo "try $i meta $code $mt $mu idx $ic stub $sc $sc2 hubs $h1 $h2 $h3 sbx $sbx wf $wf"
+            if [ "$code" = "200" ] && [ "$mt" = "35070" ] && [ "$mu" = "2026-12-25T14:22:41.749Z" ] && [ "$ic" = "200" ] && [ "$sc" = "200" ] && [ "$sc2" = "200" ] && [ "$h1" = "200" ] && [ "$h2" = "200" ] && [ "$h3" = "200" ] && [ "$sbx" = "200" ] && [ "$wf" = "404" ]; then
+              if grep -q 'i1797913849432_8956_0_1' /tmp/live_stub.html && grep -q '루이비통 오디세이' /tmp/live_stub2.html \
+                 && grep -q '몽클레어 모자·머플러·장갑 리스트' /tmp/live_h1.html && grep -q '사블 룸' /tmp/live_h1.html \
+                 && grep -q '버버리 의류 리스트' /tmp/live_h2.html && grep -q '더 로우 의류 리스트' /tmp/live_h3.html \
+                 && grep -q '/browse/b/h-moncler/' /tmp/live_sbx.xml && grep -q '/browse/b/c-the-row/' /tmp/live_sbx.xml \
+                 && grep -q 'manifest.json' /tmp/live_idx.html; then ok=yes; break; fi
+            fi
+            sleep 10
+          done
+          echo "live ok=$ok"
+          test "$ok" = yes
